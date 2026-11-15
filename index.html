@@ -333,7 +333,7 @@
 <script>
 // Версия билда: показывается в стартовом меню рядом с заголовком; дублируется в /health сервера.
 // Меняется вручную при каждом пуше с изменениями — так видно, что новая версия доехала до прода
-const GAME_VERSION = 'v1.31';
+const GAME_VERSION = 'v1.32';
 try{ const vEl = document.getElementById('game-version'); if(vEl) vEl.textContent = GAME_VERSION; }catch(e){}
 console.log('fy_pool_day ' + GAME_VERSION);
 const isTouchDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || 'ontouchstart' in window;
@@ -379,9 +379,46 @@ function openInBrowser(ev){
     url = u.toString();
   }catch(e){}
   const tg = window.Telegram && window.Telegram.WebApp;
-  if(tg && typeof tg.openLink === 'function'){ try{ tg.openLink(url); return; }catch(e){} } // штатный выход во внешний браузер
-  const win = window.open(url, '_blank', 'noopener'); // запасной путь (обычный браузер)
+  const platform = tg && tg.platform ? String(tg.platform) : '';
+  // ГЛАВНЫЙ ФИКС: на Android tg.openLink(url) БЕЗ опций открывает ВСТРОЕННЫЙ браузер Telegram
+  // (проверено по исходникам Telegram: Browser.openUrl → inappBrowser = true) — поэтому «перехода
+  // в браузер» не происходило, игра просто открывалась в том же вью. Опция try_browser (Bot API 7.6+)
+  // форсирует ВНЕШНИЙ браузер: на Android 'chrome' → intent с setPackage("com.android.chrome"),
+  // на iOS openLink и так всегда открывает внешний браузер.
+  if(tg && typeof tg.openLink === 'function'){
+    try{
+      if(platform === 'android' && tgVersionAtLeast('7.6')){
+        tg.openLink(url, {try_browser: 'chrome'}); // просим именно внешний Chrome
+        if(typeof netStatus === 'function') netStatus('🌐 Открываю в Chrome… если не открылось — включи в Telegram «Настройки → Чаты → Встроенный браузер» выкл, и я дам адрес: ' + url);
+        return;
+      }
+      tg.openLink(url); // iOS/десктоп/прочие: ведёт во внешний браузер штатно
+      return;
+    }catch(e){}
+  }
+  // Запасные пути (вне Telegram или если openLink недоступен): программный клик по ссылке
+  // target="_blank" во многих вебвью Android открывает системный браузер
+  try{
+    const a = document.createElement('a');
+    a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    return;
+  }catch(e){}
+  const win = window.open(url, '_blank', 'noopener'); // последний фолбэк
   if(!win && typeof netStatus === 'function') netStatus('⚠ Открой в браузере адрес: ' + url);
+}
+// Локальная проверка версии Bot API клиента Telegram (аналог внутреннего versionAtLeast из telegram-web-app.js)
+function tgVersionAtLeast(min){
+  try{
+    const cur = ((window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.version) || '0').split('.').map(Number);
+    const req = min.split('.').map(Number);
+    for(let i = 0; i < 3; i++){
+      const a = cur[i] || 0, b = req[i] || 0;
+      if(a > b) return true;
+      if(a < b) return false;
+    }
+    return true;
+  }catch(e){ return false; }
 }
 // ---------- Нативный полноэкранный режим Telegram (Bot API 8.0+) ----------
 // Встроенный браузер Telegram часто запрещает обычный requestFullscreen, поэтому сначала
