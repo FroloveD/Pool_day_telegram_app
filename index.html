@@ -317,6 +317,16 @@
     <label>чувств. <input type="range" data-k="sens" min="0.3" max="2.5" step="0.1" style="width:90px;vertical-align:middle"></label></div>
 </div>
 
+<!-- Диалог выбора внешнего браузера (Android): если Chrome не установлен, Telegram молча не
+     открывает ничего (intent с setPackage падает без визуального эффекта), поэтому даём игроку
+     вручную выбрать браузер; выбор запоминается в localStorage и в следующий раз применяется сразу -->
+<div id="browser-picker" style="display:none;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:60;background:rgba(20,38,55,.97);border:1px solid #3d6684;border-radius:12px;padding:16px;text-align:center;max-width:90vw;box-shadow:0 8px 30px rgba(0,0,0,.6)">
+  <div style="font-size:15px;font-weight:700;margin-bottom:12px">🌐 В каком браузере открыть игру?</div>
+  <div id="browser-list" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center"></div>
+  <p style="font-size:11px;opacity:.75;margin-top:10px;line-height:1.5">Если браузер не установлен — выбери другой.<br>Выбор запомнится, в следующий раз откроется сразу.</p>
+  <button type="button" id="browser-close" style="margin-top:8px;font-size:12px;padding:7px 16px;background:#34506b">Закрыть</button>
+</div>
+
 <div id="wmenu" class="overlay">
   <h1 id="wmenu-title">Магазин оружия</h1>
   <div id="wgrid"></div>
@@ -333,7 +343,7 @@
 <script>
 // Версия билда: показывается в стартовом меню рядом с заголовком; дублируется в /health сервера.
 // Меняется вручную при каждом пуше с изменениями — так видно, что новая версия доехала до прода
-const GAME_VERSION = 'v1.32';
+const GAME_VERSION = 'v1.33';
 try{ const vEl = document.getElementById('game-version'); if(vEl) vEl.textContent = GAME_VERSION; }catch(e){}
 console.log('fy_pool_day ' + GAME_VERSION);
 const isTouchDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || 'ontouchstart' in window;
@@ -388,8 +398,10 @@ function openInBrowser(ev){
   if(tg && typeof tg.openLink === 'function'){
     try{
       if(platform === 'android' && tgVersionAtLeast('7.6')){
-        tg.openLink(url, {try_browser: 'chrome'}); // просим именно внешний Chrome
-        if(typeof netStatus === 'function') netStatus('🌐 Открываю в Chrome… если не открылось — включи в Telegram «Настройки → Чаты → Встроенный браузер» выкл, и я дам адрес: ' + url);
+        // ПЕРЕБОР БРАУЗЕРОВ: пробуем сохранённый выбор (или Chrome по умолчанию).
+        // Если браузер не установлен, Android молча ничего не откроет — через 1.5с это
+        // детектируется (страница осталась видимой) и показывается диалог выбора браузера
+        tryOpenExternal(localStorage.getItem('ext-browser') || 'chrome', url);
         return;
       }
       tg.openLink(url); // iOS/десктоп/прочие: ведёт во внешний браузер штатно
@@ -420,6 +432,69 @@ function tgVersionAtLeast(min){
     return true;
   }catch(e){ return false; }
 }
+// ---------- ПЕРЕБОР ВНЕШНИХ БРАУЗЕРОВ (Android) ----------
+// Список браузеров, которые понимает Telegram Android (проверено по исходникам:
+// Browser.getBrowserPackageName маппит эти имена в пакеты: chrome→com.android.chrome,
+// samsung→com.sec.android.app.sbrowser и т.д.)
+const EXT_BROWSERS = [
+  {id:'chrome',      label:'🌐 Chrome'},
+  {id:'samsung',     label:'🟦 Samsung Internet'},
+  {id:'firefox',     label:'🦊 Firefox'},
+  {id:'opera',       label:'🔴 Opera'},
+  {id:'edge',        label:'🧭 Edge'},
+  {id:'brave',       label:'🦁 Brave'},
+  {id:'duckduckgo',  label:'🦆 DuckDuckGo'}
+];
+// Пробуем открыть ссылку во внешнем браузере по имени (try_browser) и ДЕТЕКТИРУЕМ успех:
+// если внешний браузер реально открылся, Telegram уходит в фон и страница становится скрытой
+// (document.hidden = true) либо приходит событие deactivated. Если за 1.5с ничего не произошло —
+// считаем, что браузер не установлен, и показываем диалог выбора другого браузера.
+function tryOpenExternal(name, url){
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if(!tg || typeof tg.openLink !== 'function') return;
+  let opened = false; // флаг «внешний браузер открылся»
+  const mark = () => { opened = true; };
+  const onVis = () => { if(document.hidden) mark(); }; // страница скрылась — значит что-то открылось на весь экран
+  document.addEventListener('visibilitychange', onVis);
+  if(tg.onEvent) tg.onEvent('deactivated', mark); // Telegram ушёл в фон (Bot API 8.0+)
+  try{ tg.openLink(url, {try_browser: name}); }catch(e){}
+  if(typeof netStatus === 'function') netStatus('🌐 Открываю во внешнем браузере (' + name + ')…');
+  setTimeout(() => {
+    document.removeEventListener('visibilitychange', onVis);
+    if(!opened) showBrowserPicker(url); // ничего не открылось — предлагаем выбрать браузер вручную
+  }, 1500);
+}
+// Диалог выбора браузера: кнопки генерируются из EXT_BROWSERS; нажатие запоминает выбор
+// в localStorage ('ext-browser') и сразу пробует открыть игру в выбранном браузере
+function showBrowserPicker(url){
+  const picker = document.getElementById('browser-picker');
+  const list = document.getElementById('browser-list');
+  if(!picker || !list) return;
+  list.innerHTML = ''; // пересобираем кнопки при каждом открытии
+  EXT_BROWSERS.forEach(b => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = b.label;
+    btn.style.cssText = 'font-size:13px;padding:9px 14px;background:#285d82;box-shadow:none';
+    btn.onclick = (ev) => {
+      if(ev && ev.stopPropagation) ev.stopPropagation();
+      try{ localStorage.setItem('ext-browser', b.id); }catch(e){} // запоминаем выбор
+      picker.style.display = 'none';
+      tryOpenExternal(b.id, url); // сразу пробуем открыть в выбранном браузере
+    };
+    list.appendChild(btn);
+  });
+  picker.style.display = 'block';
+}
+(function browserPickerClose(){
+  // Кнопка «Закрыть» диалога выбора браузера
+  const btn = document.getElementById('browser-close');
+  if(btn) btn.addEventListener('click', (e) => {
+    if(e && e.stopPropagation) e.stopPropagation();
+    const picker = document.getElementById('browser-picker');
+    if(picker) picker.style.display = 'none';
+  });
+})();
 // ---------- Нативный полноэкранный режим Telegram (Bot API 8.0+) ----------
 // Встроенный браузер Telegram часто запрещает обычный requestFullscreen, поэтому сначала
 // пробуем нативный метод Mini App (tg.requestFullscreen), а браузерный — как запасной.
